@@ -47,7 +47,7 @@ Abas: **RESUMO** (mês de referência editável em `B2`, totais, médias, 3 grá
 | `TRANSCRIBE_MODEL` | transcrição de áudio (padrão `google/gemini-3.5-flash-lite`) |
 | `GROUP_JID` | id do grupo da oficina |
 | `START_DATE` | não pergunta antes desta data (padrão `2026-12-01`) |
-| `SHEET_ID`, `GOOGLE_SA_PATH` | planilha e conta de serviço (`secrets/google-sa.json`) |
+| `SHEET_ID`, `GOOGLE_SA_PATH` | id da planilha e conta de serviço (`secrets/google-sa.json`); veja `.env.example` |
 | `DATA_DIR`, `AUTH_DIR`, `TZ`, `LOG_LEVEL` | pastas, fuso (`America/Fortaleza`), logs |
 | `PAIRING_PHONE` | só para parear com código em vez de QR |
 
