@@ -1,0 +1,114 @@
+import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers, downloadMediaMessage, jidNormalizedUser } from '@whiskeysockets/baileys';
+import pino from 'pino';
+import qrcode from 'qrcode-terminal';
+import { join } from 'node:path';
+import { config } from './config.js';
+import { openDb } from './db.js';
+import { createAssistant } from './assistant.js';
+import { createInterpreter } from './interpret.js';
+import { createTranscriber } from './transcribe.js';
+import { createMediaStore } from './media.js';
+import { defaultSettings } from './settings.js';
+import { authorize } from './auth.js';
+import { createSyncer } from './syncer.js';
+import * as sheets from './sheets.js';
+
+const logger = pino({ level: config.logLevel });
+const log = (evt, data = {}) => logger.info({ evt, ...data });
+const MARK = '​​'; // marca invisível nas mensagens do bot: evita reprocessar o que ele mesmo enviou (chat privado)
+const db = openDb(join(config.dataDir, 'caixa.db'));
+let settings = defaultSettings(config);
+let sock = null; let ownJids = new Set();
+let ready; let resolveReady;
+const resetReady = () => { ready = new Promise((r) => { resolveReady = r; }); };
+resetReady();
+
+async function send(role, text) {
+  await ready;
+  const jid = role === 'admin' ? [...ownJids][0] : config.groupJid;
+  await sock.sendMessage(jid, { text: text + MARK });
+}
+
+const syncer = createSyncer({ db, syncFn: () => sheets.syncAll(db), log });
+const requestSync = () => syncer.request();
+
+const assistant = createAssistant({
+  db, interpret: createInterpreter({ config }), transcribe: createTranscriber({ config }), media: createMediaStore(join(config.dataDir, 'tmp')),
+  send, requestSync, getSettings: () => settings, config, log,
+});
+
+let chain = Promise.resolve(); // uma operação por vez (mensagens e agenda): sem concorrência no banco
+const enqueue = (fn) => { chain = chain.then(fn).catch((e) => logger.error({ evt: 'erro', erro: e.message })); return chain; };
+
+async function onMessage(m) {
+  const msg = m.message; if (!msg || !m.key?.id) return;
+  const jid = m.key.remoteJid; const fromMe = !!m.key.fromMe;
+  const role = authorize({ jid, fromMe, participant: m.key.participantAlt || m.key.participant || '', groupJid: config.groupJid, ownJids, numeroProprietario: settings.numeroProprietario });
+  if (!role) return;
+  const ts = Number(m.messageTimestamp || 0) * 1000;
+  if (ts && Date.now() - ts > 24 * 3600 * 1000) return;
+  const text = msg.conversation || msg.extendedTextMessage?.text;
+  const base = { msgId: `${jid}:${m.key.id}`, role, sender: m.key.participant || jid };
+  if (text) {
+    if (text.endsWith(MARK)) return;
+    return assistant.ingest({ ...base, kind: 'text', text });
+  }
+  if (msg.audioMessage) {
+    let buffer;
+    try { buffer = await downloadMediaMessage(m, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }); }
+    catch (e) { log('download_audio_falhou', { erro: e.message }); return send(role, 'Não consegui baixar o áudio 😕 Pode mandar de novo ou escrever?'); }
+    return assistant.ingest({ ...base, kind: 'audio', buffer, mimetype: msg.audioMessage.mimetype || 'audio/ogg' });
+  }
+}
+
+async function connect() {
+  const { state: auth, saveCreds } = await useMultiFileAuthState(config.authDir);
+  const { version } = await fetchLatestBaileysVersion();
+  sock = makeWASocket({ version, auth, logger: pino({ level: 'warn' }), browser: Browsers.macOS('Caixa Oficina'), markOnlineOnConnect: false, syncFullHistory: false });
+  sock.ev.on('creds.update', saveCreds);
+  if (!sock.authState.creds.registered && config.pairingPhone) {
+    setTimeout(async () => { try { console.log('\nCÓDIGO DE PAREAMENTO:', await sock.requestPairingCode(config.pairingPhone), '\n'); } catch (e) { console.error(e.message); } }, 3000);
+  }
+  sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    if (qr && !config.pairingPhone) {
+      if (process.stdout.isTTY) process.stdout.write('\x1b[2J\x1b[H');
+      console.log('Escaneie no WhatsApp > Configurações > Aparelhos conectados > Conectar um aparelho');
+      qrcode.generate(qr, { small: true });
+    }
+    if (connection === 'open') {
+      ownJids = new Set([sock.user?.id, sock.user?.lid].filter(Boolean).map(jidNormalizedUser));
+      log('wa_conectado', { admin_chat: ownJids.size > 0 });
+      if (!config.groupJid) {
+        const groups = await sock.groupFetchAllParticipating();
+        console.log('[wa] GROUP_JID não definido. Grupos disponíveis:');
+        for (const g of Object.values(groups)) console.log(`  ${g.id}  ${g.subject}`);
+      } else resolveReady();
+    }
+    if (connection === 'close') {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      resetReady();
+      if (code === DisconnectReason.loggedOut) { console.error('[wa] sessão encerrada; apague a pasta auth e pareie de novo'); process.exit(1); }
+      log('wa_desconectado', { code });
+      setTimeout(connect, 3000);
+    }
+  });
+  sock.ev.on('messages.upsert', ({ messages, type }) => {
+    if (type !== 'notify') return;
+    for (const m of messages) enqueue(() => onMessage(m));
+  });
+}
+
+let tickCount = 0;
+async function tick() {
+  if (tickCount++ % 10 === 0) { try { settings = await sheets.readSettings(settings); } catch (e) { log('config_nao_lida', { erro: e.message }); } }
+  if (config.groupJid) await assistant.tick();
+  await syncer.retryIfDirty();
+}
+
+await sheets.ensureLayout();
+requestSync();
+await connect();
+await ready.catch(() => {});
+await enqueue(() => assistant.recover());
+setInterval(() => enqueue(tick), 60_000);
+process.on('SIGTERM', () => { try { db.close(); } catch { /* ignora */ } process.exit(0); });

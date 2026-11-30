@@ -1,0 +1,12 @@
+services:
+  caixa-bot:
+    build: .
+    container_name: caixa-moto-bot
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      GOOGLE_SA_PATH: /run/secrets/google-sa.json
+    volumes:
+      - ./auth:/app/auth
+      - ./data:/app/data
+      - ./secrets/google-sa.json:/run/secrets/google-sa.json:ro
