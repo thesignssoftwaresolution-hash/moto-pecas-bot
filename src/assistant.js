@@ -265,7 +265,7 @@ export function createAssistant({ db, interpret, transcribe, media, send, reques
         if (it.consulta) return reply(role, answerQuery(db, it.consulta, todayIso()));
         return reply(role, 'O que você quer saber? Por exemplo: quanto entrou este mês, quanto gastamos com peças.');
       default:
-        if (role === 'admin') return undefined; // no chat privado do administrador, conversa solta é ignorada
+        if (role === 'admin') return reply(role, 'Não entendi 🤔 Pergunte por exemplo: "quanto entrou este mês?", "quanto gastamos esta semana?", "maiores gastos", "dias pendentes" ou "resumo do mês".');
         return reply(role, 'Pode me mandar por texto ou áudio o que recebeu ou gastou. Exemplo: "recebi 150 no pix da elétrica" ou "paguei 300 de peças no Roberto".');
     }
   }

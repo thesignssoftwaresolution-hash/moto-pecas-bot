@@ -61,6 +61,7 @@ async function onMessage(m) {
   }
 }
 
+let falhas = 0; // reconexões seguidas sem sucesso (backoff exponencial, evita martelar o WhatsApp)
 async function connect() {
   const { state: auth, saveCreds } = await useMultiFileAuthState(config.authDir);
   const { version } = await fetchLatestBaileysVersion();
@@ -77,6 +78,7 @@ async function connect() {
     }
     if (connection === 'open') {
       ownJids = new Set([sock.user?.id, sock.user?.lid].filter(Boolean).map(jidNormalizedUser));
+      falhas = 0;
       log('wa_conectado', { admin_chat: ownJids.size > 0 });
       if (!config.groupJid) {
         const groups = await sock.groupFetchAllParticipating();
@@ -88,8 +90,9 @@ async function connect() {
       const code = lastDisconnect?.error?.output?.statusCode;
       resetReady();
       if (code === DisconnectReason.loggedOut) { console.error('[wa] sessão encerrada; apague a pasta auth e pareie de novo'); process.exit(1); }
-      log('wa_desconectado', { code });
-      setTimeout(connect, 3000);
+      const espera = Math.min(300_000, 3000 * 2 ** Math.min(falhas++, 7));
+      log('wa_desconectado', { code, motivo: lastDisconnect?.error?.message, proxima_tentativa_s: Math.round(espera / 1000) });
+      setTimeout(connect, espera);
     }
   });
   sock.ev.on('messages.upsert', ({ messages, type }) => {

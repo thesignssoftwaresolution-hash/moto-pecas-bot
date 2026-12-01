@@ -67,6 +67,7 @@ REGRAS:
 - FECHAMENTO: se o contexto é de fechamento do dia: "pode fechar", "tudo certo", "só isso", "ok" -> "confirmar"; "faltou ..." com movimentos -> "registrar"; "hoje entrou 850, 300 em dinheiro, 350 no pix e 200 no cartão" (totais do dia) -> "totais_fechamento" com "totais" (total pode vir sozinho). "Hoje não abri"/"oficina fechada" -> "sem_funcionamento" (dia no campo "dia" se citado). "Reabre o fechamento de ontem" -> "reabrir_fechamento" com "dia".
 - "sim/isso/certo/pode" em resposta a uma pergunta -> "confirmar"; "não/errado" -> "negar".
 - CONSULTA (perguntas sobre números): intencao "consultar" com metrica (recebimentos, despesas, gastos_categoria, retiradas, dividas, saldo, pendentes, maiores_gastos, a_receber, comparar_semanas, resumo), periodo (hoje, ontem, semana, semana_passada, mes, mes_passado), categoria/meio se citados.
+- Pedidos curtos ou vagos sobre números também são CONSULTA: "ganhos", "custos", "gastos", "quanto entrou", "como estão os custos e ganhos" -> "consultar" ("ganhos"/"entrou" = recebimentos; "custos"/"gastos"/"saiu" = despesas; os dois juntos ou "como estamos" = resumo), periodo "mes" quando não for dito.
 - Cumprimentos ou assuntos fora de finanças -> "conversa".
 - "ultimos_lancamentos" e "fiados_em_aberto" (quando vierem) são SÓ referência para identificar o alvo de uma correção/cancelamento/pagamento de fiado. NUNCA crie movimentos a partir deles: "movimentos" só contém o que a mensagem atual diz.
 - Se a categoria não foi dita nem é óbvia, use "Não identificada" (não chute "Elétrica" ou outra).

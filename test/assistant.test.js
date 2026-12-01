@@ -389,9 +389,9 @@ test('relatório semanal aos domingos vai para o administrador, com atenção e 
   const n = t.sent.length; await t.a.tick(); assert.equal(t.sent.length, n); // só uma vez
 });
 
-test('conversa solta do administrador no chat privado é ignorada', async () => {
+test('conversa solta do administrador no chat privado recebe orientação (nunca fica mudo)', async () => {
   const t = setup({ script: [it({ intencao: 'conversa' })] });
-  await t.say('lembrar de comprar pão', 'admin'); assert.equal(t.sent.length, 0);
+  await t.say('lembrar de comprar pão', 'admin'); assert.match(t.last(), /Não entendi/); assert.equal(t.db.movements().length, 0);
 });
 
 test('falha da IA: avisa e não registra', async () => {
