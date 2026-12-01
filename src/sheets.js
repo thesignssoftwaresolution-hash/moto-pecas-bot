@@ -64,11 +64,17 @@ export async function ensureLayout() {
     if (t) req.push({ updateSheetProperties: { properties: { sheetId: t.sheetId, title: novo }, fields: 'title' } });
   }
   if (req.length) { await api().spreadsheets.batchUpdate({ spreadsheetId: spreadsheetId(), requestBody: { requests: req } }); tabs = await meta(); }
+  const S0 = await sep();
   const created = [];
   const add = [];
   for (const t of Object.values(TABS)) if (!tabs.some((x) => x.title === t)) { add.push({ addSheet: { properties: { title: t } } }); created.push(t); }
   if (add.length) { await api().spreadsheets.batchUpdate({ spreadsheetId: spreadsheetId(), requestBody: { requests: add } }); tabs = await meta(); }
-  if (!created.length) return false;
+  if (!created.length) {
+    // abas já existem: regrava só o bloco auxiliar dos gráficos (nomes das categorias), para se auto-corrigir
+    const aux = resumoCells((f) => localize(f, S0), config.startDate || '2026-12-01')[1];
+    await api().spreadsheets.values.batchUpdate({ spreadsheetId: spreadsheetId(), requestBody: { valueInputOption: 'USER_ENTERED', data: [aux] } });
+    return false;
+  }
   const id = (t) => tabs.find((x) => x.title === t).sheetId;
   const S = await sep();
   const L = (f) => localize(f, S);
