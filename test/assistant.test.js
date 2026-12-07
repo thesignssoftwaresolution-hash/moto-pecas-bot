@@ -410,3 +410,11 @@ test('correção não transforma entrada em saída', async () => {
   await t.say('recebi 100'); await t.say('aquele dinheiro que tirei era pra mim');
   assert.match(t.last(), /uma entrada/); assert.equal(t.db.movements()[0].tipo, 'RECEITA');
 });
+
+test('"pode fechar de hoje" antes da pergunta das 19h fecha o dia de hoje (não responde só 👍)', async () => {
+  const t = setup({ now: at('2026-12-05', '18:54'), script: [entradas([[318, 'PIX']]), it({ intencao: 'confirmar' })] });
+  await t.say('entrou 318 sucata');
+  await t.say('Pode fechar de hj');
+  assert.equal(t.db.getDay('2026-12-05').status, 'fechado');
+  assert.match(t.last(), /fechado/);
+});

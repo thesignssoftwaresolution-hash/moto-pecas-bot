@@ -241,7 +241,13 @@ export function createAssistant({ db, interpret, transcribe, media, send, reques
       case 'confirmar': {
         if (conv?.type === 'adjust') return applyAdjust(role, conv, row);
         const c = activeClose();
-        return c ? closeDay(role, c.date, row) : reply(role, '👍');
+        if (c) return closeDay(role, c.date, row);
+        // pedido explícito de fechar ("pode fechar de hoje") antes da pergunta das 19h: fecha o dia de hoje em vez de só responder 👍
+        if (role === 'owner' && /\bfech/i.test(effective)) {
+          const hoje = todayIso();
+          if (db.getDay(hoje)?.status !== 'fechado') return closeDay(role, hoje, row);
+        }
+        return reply(role, '👍');
       }
       case 'negar': {
         if (conv?.type === 'adjust') { db.kvDel('conv:' + role); return reply(role, 'Tudo bem, não mexi em nada. O que está diferente?'); }
