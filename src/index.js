@@ -19,8 +19,14 @@ const MARK = '​​'; // marca invisível nas mensagens do bot: evita reprocess
 const db = openDb(join(config.dataDir, 'caixa.db'));
 let settings = defaultSettings(config);
 let sock = null; let ownJids = new Set();
-let ready; let resolveReady;
-const resetReady = () => { ready = new Promise((r) => { resolveReady = r; }); };
+// "pronto" = conectado. Só cria uma promessa nova se a atual já foi resolvida: várias quedas seguidas não podem
+// deixar um envio esperando uma promessa antiga que ninguém mais resolve (isso travou a fila inteira antes).
+let ready; let resolveReady; let isReady = false;
+const resetReady = () => {
+  if (ready && !isReady) return;
+  isReady = false;
+  ready = new Promise((r) => { resolveReady = () => { isReady = true; r(); }; });
+};
 resetReady();
 
 async function send(role, text) {
@@ -38,7 +44,9 @@ const assistant = createAssistant({
 });
 
 let chain = Promise.resolve(); // uma operação por vez (mensagens e agenda): sem concorrência no banco
-const enqueue = (fn) => { chain = chain.then(fn).catch((e) => logger.error({ evt: 'erro', erro: e.message })); return chain; };
+// cada operação tem prazo: uma que trave (rede, IA, planilha) não pode bloquear mensagens e agenda para sempre
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('operação excedeu o prazo')), ms).unref())]);
+const enqueue = (fn) => { chain = chain.then(() => withTimeout(Promise.resolve().then(fn), 10 * 60_000)).catch((e) => logger.error({ evt: 'erro', erro: e.message })); return chain; };
 
 async function onMessage(m) {
   const msg = m.message; if (!msg || !m.key?.id) return;
