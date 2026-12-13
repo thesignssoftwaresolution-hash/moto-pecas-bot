@@ -104,7 +104,9 @@ async function connect() {
     }
   });
   sock.ev.on('messages.upsert', ({ messages, type }) => {
-    if (type !== 'notify') return;
+    // diagnóstico: registra tudo que chega (sem texto), inclusive o que é descartado, para achar mensagens "perdidas"
+    for (const m of messages) log('wa_upsert', { tipo: type, jid: m.key?.remoteJid, deMim: !!m.key?.fromMe, part: m.key?.participantAlt || m.key?.participant, ts: Number(m.messageTimestamp || 0), conteudo: Object.keys(m.message || {})[0] || null });
+    if (type !== 'notify' && type !== 'append') return; // 'append' = mensagens entregues em lote após reconectar; o msg_id é único, então reprocessar é seguro
     for (const m of messages) enqueue(() => onMessage(m));
   });
 }
