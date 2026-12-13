@@ -110,7 +110,16 @@ async function connect() {
 }
 
 let tickCount = 0;
+// fila de envio manual: quem opera o bot grava em kv 'outbox' [{role,text}] e o próximo tick envia (evita abrir um segundo socket do WhatsApp)
+async function flushOutbox() {
+  const box = db.kvGet('outbox');
+  if (!Array.isArray(box) || !box.length) return;
+  db.kvDel('outbox');
+  for (const m of box) { try { await send(m.role, m.text); log('outbox_enviado', { role: m.role }); } catch (e) { log('outbox_falhou', { erro: e.message }); } }
+}
+
 async function tick() {
+  await flushOutbox();
   if (tickCount++ % 10 === 0) { try { settings = await sheets.readSettings(settings); } catch (e) { log('config_nao_lida', { erro: e.message }); } }
   if (config.groupJid) await assistant.tick();
   await syncer.retryIfDirty();
