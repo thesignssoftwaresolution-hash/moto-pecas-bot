@@ -103,6 +103,12 @@ async function connect() {
       setTimeout(connect, espera);
     }
   });
+  sock.ev.on('messaging-history.set', ({ messages = [] }) => {
+    for (const m of messages) {
+      if (m.key?.remoteJid !== config.groupJid) continue;
+      log('wa_historico', { id: m.key.id, deMim: !!m.key.fromMe, part: m.key.participantAlt || m.key.participant, ts: Number(m.messageTimestamp || 0), texto: m.message?.conversation || m.message?.extendedTextMessage?.text || null, tipoMsg: Object.keys(m.message || {})[0] || null });
+    }
+  });
   sock.ev.on('messages.upsert', ({ messages, type }) => {
     // diagnóstico: registra tudo que chega (sem texto), inclusive o que é descartado, para achar mensagens "perdidas"
     for (const m of messages) log('wa_upsert', { tipo: type, jid: m.key?.remoteJid, deMim: !!m.key?.fromMe, part: m.key?.participantAlt || m.key?.participant, ts: Number(m.messageTimestamp || 0), conteudo: Object.keys(m.message || {})[0] || null });
@@ -120,8 +126,17 @@ async function flushOutbox() {
   for (const m of box) { try { await send(m.role, m.text); log('outbox_enviado', { role: m.role }); } catch (e) { log('outbox_falhou', { erro: e.message }); } }
 }
 
+// pedido de histórico sob demanda (kv 'cmd'): o celular responde por messaging-history.set; só registra em log
+async function runCmd() {
+  const c = db.kvGet('cmd'); if (!c || c.type !== 'history') return;
+  db.kvDel('cmd');
+  try { await sock.fetchMessageHistory(c.count || 50, { remoteJid: c.jid, id: c.id, fromMe: !!c.fromMe }, c.tsMs); log('historico_pedido', { jid: c.jid }); }
+  catch (e) { log('historico_falhou', { erro: e.message }); }
+}
+
 async function tick() {
   await flushOutbox();
+  await runCmd();
   if (tickCount++ % 10 === 0) { try { settings = await sheets.readSettings(settings); } catch (e) { log('config_nao_lida', { erro: e.message }); } }
   if (config.groupJid) await assistant.tick();
   await syncer.retryIfDirty();
