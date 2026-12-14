@@ -12,6 +12,7 @@ import { defaultSettings } from './settings.js';
 import { authorize } from './auth.js';
 import { createSyncer } from './syncer.js';
 import * as sheets from './sheets.js';
+import { createWatchdog } from './watchdog.js';
 
 const logger = pino({ level: config.logLevel });
 const log = (evt, data = {}) => logger.info({ evt, ...data });
@@ -34,6 +35,9 @@ async function send(role, text) {
   const jid = role === 'admin' ? [...ownJids][0] : config.groupJid;
   await sock.sendMessage(jid, { text: text + MARK });
 }
+
+// avisos ao administrador (chat "Você") sobre a saúde da conexão; falha ao avisar nunca derruba o bot
+const watchdog = createWatchdog({ tz: config.tz, notify: (t) => { enqueue(() => send('admin', t)).catch(() => {}); } });
 
 const syncer = createSyncer({ db, syncFn: () => sheets.syncAll(db), log });
 const requestSync = () => syncer.request();
@@ -86,7 +90,7 @@ async function connect() {
     }
     if (connection === 'open') {
       ownJids = new Set([sock.user?.id, sock.user?.lid].filter(Boolean).map(jidNormalizedUser));
-      falhas = 0;
+      falhas = 0; watchdog.onOpen(new Date());
       log('wa_conectado', { admin_chat: ownJids.size > 0 });
       if (!config.groupJid) {
         const groups = await sock.groupFetchAllParticipating();
@@ -96,7 +100,7 @@ async function connect() {
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
-      resetReady();
+      resetReady(); watchdog.onClose(new Date());
       if (code === DisconnectReason.loggedOut) { console.error('[wa] sessão encerrada; apague a pasta auth e pareie de novo'); process.exit(1); }
       const espera = Math.min(300_000, 3000 * 2 ** Math.min(falhas++, 7));
       log('wa_desconectado', { code, motivo: lastDisconnect?.error?.message, proxima_tentativa_s: Math.round(espera / 1000) });
@@ -111,6 +115,7 @@ async function connect() {
   });
   sock.ev.on('messages.upsert', ({ messages, type }) => {
     // diagnóstico: registra tudo que chega (sem texto), inclusive o que é descartado, para achar mensagens "perdidas"
+    watchdog.onEvent(new Date());
     for (const m of messages) log('wa_upsert', { tipo: type, jid: m.key?.remoteJid, deMim: !!m.key?.fromMe, part: m.key?.participantAlt || m.key?.participant, ts: Number(m.messageTimestamp || 0), conteudo: Object.keys(m.message || {})[0] || null });
     if (type !== 'notify' && type !== 'append') return; // 'append' = mensagens entregues em lote após reconectar; o msg_id é único, então reprocessar é seguro
     for (const m of messages) enqueue(() => onMessage(m));
@@ -135,6 +140,7 @@ async function runCmd() {
 }
 
 async function tick() {
+  watchdog.tick(new Date());
   await flushOutbox();
   await runCmd();
   if (tickCount++ % 10 === 0) { try { settings = await sheets.readSettings(settings); } catch (e) { log('config_nao_lida', { erro: e.message }); } }

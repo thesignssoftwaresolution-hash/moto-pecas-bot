@@ -95,3 +95,17 @@ test('banco: lançamento é único por mensagem+índice e nada é apagado', () =
   assert.throws(() => db.insertMovement({ ...m, idx: 1, valor_cents: 0 })); // CHECK valor > 0
   db.cancelMovement(1, 'teste'); assert.equal(db.movements().length, 0); assert.equal(db.movements({ includeCancelled: true }).length, 1);
 });
+
+test('vigia: avisa ao voltar de queda longa, ignora queda curta e avisa silêncio com conexão aberta', async () => {
+  const { createWatchdog } = await import('../src/watchdog.js');
+  const msgs = []; const w = createWatchdog({ notify: (t) => msgs.push(t), tz: 'America/Fortaleza' });
+  const at = (h, m) => new Date(Date.UTC(2026, 11, 14, h + 3, m)); // horário local = UTC-3
+  w.onOpen(at(8, 0)); w.onClose(at(8, 5)); w.onOpen(at(8, 10));
+  assert.equal(msgs.length, 0); // queda de 5 min: sem aviso
+  w.onClose(at(9, 0)); w.onOpen(at(9, 40));
+  assert.equal(msgs.length, 1); assert.match(msgs[0], /desconectado do WhatsApp por 40 min \(das 09:00 às 09:40\)/);
+  w.onEvent(at(10, 0)); w.tick(at(12, 0)); assert.equal(msgs.length, 1); // 2 h de silêncio: ainda normal
+  w.tick(at(13, 1)); assert.equal(msgs.length, 2); assert.match(msgs[1], /não chega nenhuma mensagem/);
+  w.tick(at(14, 0)); assert.equal(msgs.length, 2); // não repete em seguida
+  w.onEvent(at(22, 0)); w.tick(at(23, 30)); assert.equal(msgs.length, 2); // fora do horário comercial não avisa
+});
