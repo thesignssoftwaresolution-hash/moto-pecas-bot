@@ -207,6 +207,14 @@ export function createAssistant({ db, agent, onAiError = () => {}, interpret, tr
     return { data: date, situacao: db.getDay(date)?.status || 'aberto', lancamentos: dayMovs(date).map(view),
       totais: { entradas: money(t.recebimentos.total), saidas_da_oficina: money(t.pagamentosOperacionais), retiradas_pessoais: money(t.retiradas), dividas: money(t.dividas), saldo_do_dia: money(t.saldoOperacional) } };
   };
+  // caixa = dinheiro que já existia no começo + tudo que entrou e saiu desde então (só quando o dono informou o inicial)
+  const cashView = () => {
+    const ini = db.kvGet('caixa_inicial');
+    if (ini == null) return null;
+    const movs = db.movements({ from: config.startDate || undefined });
+    const t = summarize(movs, new Map(db.movements({}).map((m) => [m.id, m])));
+    return { caixa_inicial: money(ini), em_caixa: money(ini + t.saldoGerado) };
+  };
   const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && d <= todayIso() && d >= addDays(todayIso(), -60);
 
   function createExecutor(role, row, touched) {
@@ -214,7 +222,7 @@ export function createAssistant({ db, agent, onAiError = () => {}, interpret, tr
     const actor = actorOf(row);
     const origem = row.kind === 'audio' ? 'audio' : 'texto';
     const active = (id) => { const m = db.getMovement(Number(id)); return m && m.status === 'ativo' ? m : null; };
-    const changed = (dates) => { dates.forEach((d) => touched.add(d)); requestSync(); return { dias: [...new Set(dates)].map(dayView) }; };
+    const changed = (dates) => { dates.forEach((d) => touched.add(d)); requestSync(); return { dias: [...new Set(dates)].map(dayView), ...cashView() }; };
     const tools = {
       registrar({ itens = [] }) {
         const today = todayIso(); const c = activeClose(); const movs = [];
@@ -260,7 +268,16 @@ export function createAssistant({ db, agent, onAiError = () => {}, interpret, tr
         return changed([m.data]);
       },
       ver_dia: ({ data }) => (isDate(data) ? dayView(data) : { erro: 'data inválida' }),
-      consultar: (q) => ({ texto: answerQuery(db, { periodo: 'mes', ...q }, todayIso()) }),
+      consultar: (q) => ({ texto: answerQuery(db, { periodo: 'mes', ...q }, todayIso()), ...cashView() }),
+      definir_caixa_inicial({ valor }) {
+        const cents = toCents(valor);
+        if (!Number.isFinite(cents) || cents < 0) return { erro: 'valor inválido' };
+        const antes = db.kvGet('caixa_inicial');
+        db.kvSet('caixa_inicial', cents);
+        db.audit(actor, 'caixa_inicial', 'kv', 'caixa_inicial', antes == null ? null : { cents: antes }, { cents }, row.msg_id);
+        requestSync();
+        return cashView();
+      },
       fechar_dia({ data }) {
         if (!isDate(data)) return { erro: 'data inválida' };
         db.tx(() => {
@@ -298,6 +315,7 @@ export function createAssistant({ db, agent, onAiError = () => {}, interpret, tr
       dias: db.days().filter((d) => d.data >= from).map((d) => ({ data: d.data, situacao: d.status })),
       lancamentos: db.movements({ from }).map(view),
       fiados_em_aberto: db.openReceivables().map((r) => ({ id: r.id, cliente: r.cliente, servico: r.servico, pendente: r.pendente_cents / 100 })),
+      caixa: cashView() || 'caixa inicial não informado',
       conversa_recente: db.kvGet('hist:' + role, []),
     };
     remember(role, role === 'admin' ? 'administrador' : 'dono', text);

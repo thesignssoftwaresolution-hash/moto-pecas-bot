@@ -437,3 +437,15 @@ test('agente: ajusta saída para entrada, apaga duplicado e fecha o dia pelas fe
   assert.equal(sent.at(-1), 'Corrigi e fechei, chefe.');
   assert.equal(db.kvGet('hist:owner').length, 2);
 });
+
+test('agente: caixa inicial não vira lançamento e entra no "em caixa"', async () => {
+  const { openDb } = await import('../src/db.js');
+  const { createAssistant } = await import('../src/assistant.js');
+  const db = openDb(':memory:'); let seen;
+  db.insertMovement({ data: '2026-12-02', hora: '18:00', tipo: 'DESPESA_OPERACIONAL', descricao: 'x', categoria: 'Outras despesas', valor_cents: 124200, meio: 'Não informado', conta: 'Não informada', origem: 'texto', message_id: 'x', idx: 0 });
+  const agent = async (ctx, execute) => { seen = await execute('definir_caixa_inicial', { valor: 2000 }); return { ok: true, text: 'ok' }; };
+  const a = createAssistant({ db, agent, media: { remove() {} }, send: async () => {}, getSettings: () => ({}), config: { tz: 'America/Fortaleza', startDate: '2026-12-01' }, nowFn: () => new Date('2026-12-22T15:00:00Z') });
+  await a.ingest({ msgId: 'm1', role: 'owner', kind: 'text', text: 'comecei com 2000' });
+  assert.equal(db.movements().length, 1);
+  assert.match(seen.em_caixa, /758,00/);
+});

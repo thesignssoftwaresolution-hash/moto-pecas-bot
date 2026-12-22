@@ -32,6 +32,7 @@ export const TOOLS = [
   }, ['metrica']),
   fn('fechar_dia', 'Fecha um dia. Use quando o dono pedir para fechar ou confirmar que está tudo certo.', DATA, ['data']),
   fn('reabrir_dia', 'Reabre um dia fechado para ajustes.', DATA, ['data']),
+  fn('definir_caixa_inicial', 'Guarda o dinheiro que já existia no caixa quando começou o controle. Não é entrada nem gasto.', { valor: num('Valor em reais') }, ['valor']),
   fn('dia_sem_funcionamento', 'Marca que a oficina não abriu nesse dia.', DATA, ['data']),
 ];
 
@@ -47,7 +48,7 @@ COMO ENTENDER
 - "corrige", "está errado", "não é saída, é entrada", "o resto foi entrada", "como mandei lá em cima", "apaga", "era 170" são AJUSTES: ache o lançamento na lista e use corrigir ou apagar. Se ele descrever como o dia realmente foi, compare com os lançamentos do dia e deixe o dia igual ao que ele disse (corrigindo, apagando duplicados e registrando só o que falta).
 - Se ele pedir ajuste e também para fechar, ajuste primeiro e feche depois.
 - "pode fechar" sem data = fechar o dia pendente de fechamento, se houver; senão, hoje. "fechar de ontem" = ontem.
-- "Saldo em caixa", "comecei com X" NÃO é entrada nem gasto: não lance; explique que ainda não controla saldo inicial.
+- "Comecei com X", "tinha X em caixa" é o CAIXA INICIAL: use definir_caixa_inicial (NUNCA registrar como entrada ou gasto). Depois diga quanto está em caixa, usando o valor "em_caixa" que o sistema devolve. Quando houver caixa inicial, mostre "Em caixa" nos resumos do mês e quando ele perguntar saldo.
 - Só pergunte quando realmente não der para saber (valor ausente ou dois valores possíveis). Uma pergunta curta por vez. Na dúvida sobre categoria ou meio, não pergunte: use "Outros serviços", "Outras despesas" ou "Não informado".
 
 COMO RESPONDER
