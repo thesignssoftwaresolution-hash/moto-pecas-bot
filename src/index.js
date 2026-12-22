@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { config } from './config.js';
 import { openDb } from './db.js';
 import { createAssistant } from './assistant.js';
-import { createInterpreter } from './interpret.js';
+import { createAgent } from './agent.js';
 import { createTranscriber } from './transcribe.js';
 import { createMediaStore } from './media.js';
 import { defaultSettings } from './settings.js';
@@ -39,11 +39,19 @@ async function send(role, text) {
 // avisos ao administrador (chat "Você") sobre a saúde da conexão; falha ao avisar nunca derruba o bot
 const watchdog = createWatchdog({ tz: config.tz, notify: (t) => { enqueue(() => send('admin', t)).catch(() => {}); } });
 
+// IA recusando a chave ou sem crédito: avisa o administrador (no máximo a cada 6 h)
+let lastAiAlert = 0;
+const aiAlert = (erro) => {
+  if (!/40[123]/.test(erro) || Date.now() - lastAiAlert < 6 * 3600_000) return;
+  lastAiAlert = Date.now();
+  send('admin', `⚠️ A IA do bot está recusando pedidos (${erro}). Provavelmente acabou o crédito do OpenRouter ou a chave mudou. As mensagens não estão sendo lançadas.`).catch(() => {});
+};
+
 const syncer = createSyncer({ db, syncFn: () => sheets.syncAll(db), log });
 const requestSync = () => syncer.request();
 
 const assistant = createAssistant({
-  db, interpret: createInterpreter({ config }), transcribe: createTranscriber({ config }), media: createMediaStore(join(config.dataDir, 'tmp')),
+  db, agent: createAgent({ config }), onAiError: (e) => aiAlert(e), transcribe: createTranscriber({ config }), media: createMediaStore(join(config.dataDir, 'tmp')),
   send, requestSync, getSettings: () => settings, config, log,
 });
 

@@ -7,9 +7,11 @@ const DIA_LONGO = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', '
 const MEIO_AJUSTE = { dinheiro: 'Dinheiro', pix: 'PIX', cartao: 'Cartão de crédito', nao_informado: 'Não informado' };
 const FECHAMENTO_PERGUNTA = 'Faltou anotar alguma coisa ou posso fechar o dia?';
 
-export function createAssistant({ db, interpret, transcribe, media, send, requestSync = () => {}, getSettings, config, nowFn = () => new Date(), log = () => {} }) {
+export function createAssistant({ db, agent, onAiError = () => {}, interpret, transcribe, media, send, requestSync = () => {}, getSettings, config, nowFn = () => new Date(), log = () => {} }) {
   const todayIso = () => localParts(nowFn(), config.tz).iso;
-  const reply = (role, text) => send(role, text);
+  // histórico curto da conversa (dono e bot), para a IA entender "como mandei lá em cima"
+  const remember = (role, who, text) => db.kvSet('hist:' + role, [...db.kvGet('hist:' + role, []), { quem: who, hora: `${todayIso().slice(5)} ${hhmm(nowFn(), config.tz)}`, texto: String(text).slice(0, 600) }].slice(-30));
+  const reply = (role, text) => { remember(role, 'assistente', text); return send(role, text); };
   const actorOf = (row) => (row.chat === 'admin' ? 'admin' : 'proprietario');
 
   // ---------- helpers de contexto ----------
@@ -198,8 +200,119 @@ export function createAssistant({ db, interpret, transcribe, media, send, reques
     await reply(role, `✅ Ajustei! Total de ajustes: ${money(conv.ajustes.reduce((s, a) => s + a.cents, 0))}.\n\n${closingPrompt(conv.date)}`);
   }
 
+  // ---------- agente de IA (ferramentas) ----------
+  const view = (m) => ({ id: m.id, data: m.data, hora: m.hora, tipo: m.tipo, descricao: m.descricao, categoria: m.categoria, valor: m.valor_cents / 100, meio: m.meio });
+  const dayView = (date) => {
+    const t = daySum(date);
+    return { data: date, situacao: db.getDay(date)?.status || 'aberto', lancamentos: dayMovs(date).map(view),
+      totais: { entradas: money(t.recebimentos.total), saidas_da_oficina: money(t.pagamentosOperacionais), retiradas_pessoais: money(t.retiradas), dividas: money(t.dividas), saldo_do_dia: money(t.saldoOperacional) } };
+  };
+  const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && d <= todayIso() && d >= addDays(todayIso(), -60);
+
+  function createExecutor(role, row, touched) {
+    let idx = 0;
+    const actor = actorOf(row);
+    const origem = row.kind === 'audio' ? 'audio' : 'texto';
+    const active = (id) => { const m = db.getMovement(Number(id)); return m && m.status === 'ativo' ? m : null; };
+    const changed = (dates) => { dates.forEach((d) => touched.add(d)); requestSync(); return { dias: [...new Set(dates)].map(dayView) }; };
+    const tools = {
+      registrar({ itens = [] }) {
+        const today = todayIso(); const c = activeClose(); const movs = [];
+        for (const raw of itens) {
+          const v = validateMovement({ ...raw, data: raw.data || c?.date || today }, { today, minDate: addDays(today, -60) });
+          if (!v.ok) return { erro: v.pergunta, nada_foi_gravado: true };
+          movs.push(withAccount(v.mov));
+        }
+        if (!movs.length) return { erro: 'nenhum item' };
+        db.tx(() => movs.forEach((m) => {
+          const i = idx++;
+          if (db.get('SELECT id FROM movements WHERE message_id = ? AND idx = ?', row.msg_id, i)) return;
+          const receivable_id = m.tipo === 'CONTAS_A_RECEBER' ? db.insertReceivable({ cliente: m.cliente, servico: m.descricao, data: m.data, original_cents: m.valor_cents, previsao: m.previsao }) : null;
+          db.insertMovement({ ...m, hora: hhmm(nowFn(), config.tz), origem, message_id: row.msg_id, idx: i, receivable_id }, actor);
+        }));
+        return changed(movs.map((m) => m.data));
+      },
+      corrigir({ id, ...novos }) {
+        const m = active(id);
+        if (!m) return { erro: 'lançamento não encontrado' };
+        const today = todayIso();
+        if (m.receivable_id || m.tipo === 'ESTORNO' || m.tipo === 'TRANSFERENCIA_INTERNA') return { erro: 'esse tipo de lançamento não pode ser alterado; apague e registre de novo' };
+        const merged = { ...m, ...novos, valor: novos.valor ?? m.valor_cents / 100, data: novos.data || m.data };
+        // se mudou entre entrada e saída, a categoria antiga não vale mais
+        if (novos.tipo && novos.tipo !== m.tipo && !novos.categoria) merged.categoria = novos.tipo === 'RECEITA' ? 'Outros serviços' : 'Outras despesas';
+        const v = validateMovement(merged, { today, minDate: addDays(today, -60) < m.data ? addDays(today, -60) : m.data });
+        if (!v.ok) return { erro: v.pergunta };
+        const f = {};
+        for (const k of ['data', 'tipo', 'descricao', 'categoria', 'contraparte', 'valor_cents', 'meio', 'conta', 'cliente']) if (v.mov[k] !== m[k]) f[k] = v.mov[k];
+        if (!Object.keys(f).length) return { erro: 'nada mudou' };
+        if (db.getDay(m.data)?.status === 'fechado') f.conciliacao = 'Corrigido após o fechamento';
+        db.updateMovement(m.id, f, actor, row.msg_id);
+        return changed([m.data, v.mov.data]);
+      },
+      apagar({ id, motivo }) {
+        const m = active(id);
+        if (!m) return { erro: 'lançamento não encontrado' };
+        if (m.receivable_id && m.tipo === 'CONTAS_A_RECEBER') {
+          if (db.receivables().find((r) => r.id === m.receivable_id)?.recebido_cents > 0) return { erro: 'esse fiado já teve pagamento' };
+          db.setReceivableStatus(m.receivable_id, 'cancelado');
+        }
+        db.cancelMovement(m.id, actor, motivo || 'pedido do usuário', row.msg_id);
+        return changed([m.data]);
+      },
+      ver_dia: ({ data }) => (isDate(data) ? dayView(data) : { erro: 'data inválida' }),
+      consultar: (q) => ({ texto: answerQuery(db, { periodo: 'mes', ...q }, todayIso()) }),
+      fechar_dia({ data }) {
+        if (!isDate(data)) return { erro: 'data inválida' };
+        db.tx(() => {
+          db.setDay(data, 'fechado', nowFn().toISOString());
+          db.run("UPDATE movements SET conciliacao = 'Conferido' WHERE data = ? AND status = 'ativo' AND conciliacao = 'Não conferido'", data);
+          db.audit(actor, 'fechar_dia', 'day', data, null, { date: data }, row.msg_id);
+        });
+        if (db.kvGet('close')?.date === data) db.kvDel('close');
+        return changed([data]);
+      },
+      reabrir_dia({ data }) {
+        if (!isDate(data)) return { erro: 'data inválida' };
+        db.setDay(data, 'aberto'); db.kvSet('close', { date: data, state: 'completing', askedAt: nowFn().toISOString(), reminders: 0 });
+        db.audit(actor, 'reabrir_dia', 'day', data, null, { date: data }, row.msg_id);
+        return changed([data]);
+      },
+      dia_sem_funcionamento({ data }) {
+        if (!isDate(data)) return { erro: 'data inválida' };
+        db.setDay(data, 'sem_funcionamento', nowFn().toISOString());
+        if (db.kvGet('close')?.date === data) db.kvDel('close');
+        db.audit(actor, 'sem_funcionamento', 'day', data, null, { date: data }, row.msg_id);
+        return changed([data]);
+      },
+    };
+    return (name, args) => (Object.hasOwn(tools, name) ? tools[name](args || {}) : { erro: 'ferramenta desconhecida' });
+  }
+
+  async function agentRoute(role, text, row) {
+    const today = todayIso(); const c = activeClose();
+    const from = addDays(today, -10);
+    const context = {
+      hoje: today, dia_da_semana: DIA_LONGO[dow(today)], agora: hhmm(nowFn(), config.tz),
+      quem_fala: role === 'admin' ? 'administrador (filho do dono)' : 'dono da oficina',
+      dia_aguardando_fechamento: c?.date || null,
+      dias: db.days().filter((d) => d.data >= from).map((d) => ({ data: d.data, situacao: d.status })),
+      lancamentos: db.movements({ from }).map(view),
+      fiados_em_aberto: db.openReceivables().map((r) => ({ id: r.id, cliente: r.cliente, servico: r.servico, pendente: r.pendente_cents / 100 })),
+      conversa_recente: db.kvGet('hist:' + role, []),
+    };
+    remember(role, role === 'admin' ? 'administrador' : 'dono', text);
+    const touched = new Set();
+    const r = await agent(`${JSON.stringify(context)}\n\nMENSAGEM ATUAL: ${text}`, createExecutor(role, row, touched));
+    if (r.ok) return reply(role, r.text);
+    db.updateMessage(row.msg_id, { status: 'falha_ia', error: String(r.error).slice(0, 300), processed_at: nowFn().toISOString() });
+    onAiError(String(r.error));
+    if (touched.size) return reply(role, `Fiz parte do que pediu, mas travei no meio 😕 Confira como ficou:\n\n${[...touched].map((d) => daySummary(daySum(d), brDate(d))).join('\n\n')}`);
+    return reply(role, 'Não consegui processar agora 😕 Nada foi mudado. Pode mandar de novo daqui a pouco?');
+  }
+
   // ---------- roteamento ----------
   async function route(role, text, row) {
+    if (agent) return agentRoute(role, text, row);
     const conv = db.kvGet('conv:' + role);
     if (conv?.type === 'choose') {
       const m = /^\s*([1-9])\s*[.)]?\s*$/.exec(text);

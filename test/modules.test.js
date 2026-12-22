@@ -109,3 +109,15 @@ test('vigia: avisa ao voltar de queda longa, ignora queda curta e avisa silênci
   w.tick(at(14, 0)); assert.equal(msgs.length, 2); // não repete em seguida
   w.onEvent(at(22, 0)); w.tick(at(23, 30)); assert.equal(msgs.length, 2); // fora do horário comercial não avisa
 });
+
+test('agente: tenta de novo em 429 e cai no modelo reserva; 403 não insiste', async () => {
+  const { createAgent } = await import('../src/agent.js');
+  const cfg = { openrouterKey: 'k', agentModel: 'a', agentFallbackModel: 'b' };
+  const usados = [];
+  const ok = createAgent({ config: cfg, retryDelays: [1, 1], fetchImpl: async (u, o) => { const m = JSON.parse(o.body).model; usados.push(m); return m === 'b' ? { ok: true, json: async () => ({ choices: [{ message: { content: 'pronto' } }] }) } : { ok: false, status: 429 }; } });
+  assert.deepEqual(await ok('oi', () => ({})), { ok: true, text: 'pronto' });
+  assert.deepEqual(usados, ['a', 'a', 'b']);
+  let n = 0;
+  const no = createAgent({ config: cfg, retryDelays: [1], fetchImpl: async () => { n++; return { ok: false, status: 403 }; } });
+  assert.equal((await no('oi', () => ({}))).ok, false); assert.equal(n, 1);
+});

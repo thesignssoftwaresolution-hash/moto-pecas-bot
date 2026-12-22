@@ -418,3 +418,22 @@ test('"pode fechar de hoje" antes da pergunta das 19h fecha o dia de hoje (não 
   assert.equal(t.db.getDay('2026-12-05').status, 'fechado');
   assert.match(t.last(), /fechado/);
 });
+
+test('agente: ajusta saída para entrada, apaga duplicado e fecha o dia pelas ferramentas', async () => {
+  const { openDb } = await import('../src/db.js');
+  const { createAssistant } = await import('../src/assistant.js');
+  const { createAgent } = await import('../src/agent.js');
+  const db = openDb(':memory:'); const sent = [];
+  const base = { data: '2026-12-15', hora: '19:18', categoria: 'Não identificada', meio: 'Não informado', conta: 'Não informada', origem: 'texto' };
+  const errada = db.insertMovement({ ...base, tipo: 'DESPESA_OPERACIONAL', descricao: 'Estalacao', valor_cents: 3000, message_id: 'x', idx: 0 });
+  const dupla = db.insertMovement({ ...base, tipo: 'RECEITA', descricao: 'Serviço', valor_cents: 3000, message_id: 'x', idx: 1 });
+  const call = (name, args) => ({ role: 'assistant', content: null, tool_calls: [{ id: name, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+  const script = [call('corrigir', { id: errada, tipo: 'RECEITA', descricao: 'Instalação' }), call('apagar', { id: dupla }), call('fechar_dia', { data: '2026-12-15' }), { role: 'assistant', content: 'Corrigi e fechei, chefe.' }];
+  const agent = createAgent({ config: { openrouterKey: 'k', agentModel: 'm' }, fetchImpl: async () => ({ ok: true, json: async () => ({ choices: [{ message: script.shift() }] }) }) });
+  const a = createAssistant({ db, agent, media: { remove() {} }, send: async (r, t) => sent.push(t), getSettings: () => ({}), config: { tz: 'America/Fortaleza' }, nowFn: () => new Date('2026-12-15T22:30:00Z') });
+  await a.ingest({ msgId: 'm1', role: 'owner', kind: 'text', text: 'Corrigir estalacao foi entrada, pode fechar' });
+  assert.deepEqual(db.movements().map((m) => [m.descricao, m.tipo, m.categoria]), [['Instalação', 'RECEITA', 'Outros serviços']]);
+  assert.equal(db.getDay('2026-12-15').status, 'fechado');
+  assert.equal(sent.at(-1), 'Corrigi e fechei, chefe.');
+  assert.equal(db.kvGet('hist:owner').length, 2);
+});
